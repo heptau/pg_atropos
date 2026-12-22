@@ -108,7 +108,12 @@ release: test check-gh
 	sha_darwin_amd64=$$(cat dist/$(PKG)-$$new-darwin-amd64.tar.gz.sha256); \
 	sha_linux_arm64=$$(cat dist/$(PKG)-$$new-linux-arm64.tar.gz.sha256); \
 	sha_linux_amd64=$$(cat dist/$(PKG)-$$new-linux-amd64.tar.gz.sha256); \
-	formula="$(TAP_DIR)/Formula/$(FORMULA_NAME).rb"; \
+	tap="$(TAP_DIR)"; \
+	tmp=$$(mktemp -d); \
+	worktree="$$tmp/tap"; \
+	git -C "$$tap" fetch origin main; \
+	git -C "$$tap" worktree add --quiet --detach "$$worktree" origin/main; \
+	formula="$$worktree/Formula/$(FORMULA_NAME).rb"; \
 	{ \
 		echo "class PgAtropos < Formula"; \
 		echo "  desc \"PostgreSQL custom-format dump splitter for GIT\""; \
@@ -146,11 +151,10 @@ release: test check-gh
 		echo "end"; \
 	} > "$$formula"; \
 	echo "Formula written to $$formula"; \
-	cd "$(TAP_DIR)"; \
-	git add "Formula/$(FORMULA_NAME).rb"; \
-	git diff --cached --quiet || git commit -m "Brew formula update for $(FORMULA_NAME) version v$$new"; \
-	git pull --rebase origin main; \
-	git push origin main; \
+	git -C "$$worktree" add "Formula/$(FORMULA_NAME).rb"; \
+	git -C "$$worktree" diff --cached --quiet || git -C "$$worktree" commit -m "Brew formula update for $(FORMULA_NAME) version v$$new"; \
+	git -C "$$worktree" push origin HEAD:main || { git -C "$$worktree" pull --rebase origin main && git -C "$$worktree" push origin HEAD:main; }; \
+	git -C "$$tap" worktree remove "$$worktree"; \
 	echo "=========================================================="; \
 	echo "Release v$$new complete!"; \
 	echo "=========================================================="
