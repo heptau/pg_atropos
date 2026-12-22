@@ -80,7 +80,7 @@ pg_atropos -f dump.pgdump -output ./structure -mode custom
 ### From source
 
 ```bash
-git clone https://github.com/your-project/pg_atropos.git
+git clone https://github.com/heptau/pg_atropos.git
 cd pg_atropos && make build
 ```
 
@@ -88,7 +88,7 @@ cd pg_atropos && make build
 
 ```bash
 docker build -t pg_atropos .
-docker run --rm -v $(pwd)/dump.pgdump:/dump.pgdump pg_atropos -f /dump.pgdump
+docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)":/work pg_atropos -f dump.pgdump -o structure
 ```
 
 ## Flags
@@ -96,11 +96,11 @@ docker run --rm -v $(pwd)/dump.pgdump:/dump.pgdump pg_atropos -f /dump.pgdump
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--db`, `-d` | `""` | Database name to dump |
-| `--conn` | `""` | PostgreSQL connection string or URI to dump (passed to `pg_dump -d`) |
+| `--conn` | `""` | PostgreSQL connection string or URI to dump (passed to `pg_dump -d`); supply passwords via `PGPASSWORD` or `~/.pgpass` |
 | `--file`, `-f` | `""` | Custom-format dump file (`"-"` for stdin) |
 | `--output`, `-o` | `./output` | Output directory |
 | `--mode`, `-m` | `origin` | Output mode: `origin` \| `custom` |
-| `--clean` | `false` | Clean output directory before processing |
+| `--clean` | `false` | Clean output directory before processing (refused if it contains a git repository, the input file, or the home or working directory) |
 | `--no-db-path` | `false` | Don't include database name in output path |
 | `--blacklist-db` | `^(template\|postgres)` | Skip databases matching pattern |
 | `--whitelist-db` | `""` | Only include databases matching pattern |
@@ -140,6 +140,13 @@ bypassing `pg_restore`.  No PostgreSQL installation needed.
 - INDEX / CONSTRAINT / TRIGGER merging into table files is not supported
   in custom mode (pg_restore headers lack parent table name).
 - Object names with spaces or special characters may not round-trip.
+- Objects whose paths differ only in letter case (`"Users"` and `users`) are
+  kept apart by adding a `~<hash>` suffix to the later one.
+- Table data, large objects and column statistics are never written.
+- Object boundaries come from comment headers in the `pg_restore` output.
+  Function bodies and table data cannot forge them, but multi-line text
+  elsewhere (e.g. in a `COMMENT` or a view) can still split an object into
+  extra files. Files are never written outside the output directory.
 
 ## Performance
 

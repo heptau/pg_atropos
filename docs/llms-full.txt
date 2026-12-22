@@ -46,7 +46,7 @@ cd pg_atropos && make build
 
 ```bash
 docker build -t pg_atropos .
-docker run --rm -v $(pwd)/dump.pgdump:/dump.pgdump pg_atropos -f /dump.pgdump
+docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)":/work pg_atropos -f dump.pgdump -o structure
 ```
 
 Prebuilt binaries for darwin/linux/windows × amd64/arm64 are published on GitHub Releases.
@@ -81,11 +81,11 @@ pg_atropos -f dump.pgdump --dry-run
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--db`, `-d` | `""` | Database name to dump |
-| `--conn` | `""` | PostgreSQL connection string or URI to dump (passed to `pg_dump -d`) |
+| `--conn` | `""` | PostgreSQL connection string or URI to dump (passed to `pg_dump -d`); supply passwords via `PGPASSWORD` or `~/.pgpass` |
 | `--file`, `-f` | `""` | Custom-format dump file (`"-"` for stdin) |
 | `--output`, `-o` | `./output` | Output directory |
 | `--mode`, `-m` | `origin` | Output mode: `origin` \| `custom` |
-| `--clean` | `false` | Clean output directory before processing |
+| `--clean` | `false` | Clean output directory before processing (refused if it contains a git repository, the input file, or the home or working directory) |
 | `--no-db-path` | `false` | Don't include database name in output path |
 | `--blacklist-db` | `^(template\|postgres)` | Skip databases matching pattern |
 | `--whitelist-db` | `""` | Only include databases matching pattern |
@@ -110,6 +110,9 @@ Lowercase directories (`table/`, `function/`, …). Better suited for CI / autom
 
 - INDEX / CONSTRAINT / TRIGGER merging into table files is not supported in custom mode.
 - Object names with spaces or special characters may not round-trip.
+- Objects whose paths differ only in letter case are kept apart by a `~<hash>` suffix on the later one.
+- Table data, large objects and column statistics are never written.
+- Multi-line text in e.g. a `COMMENT` or a view that imitates a dump header can split an object into extra files (function bodies and table data cannot). Files are never written outside the output directory.
 
 ## Performance
 

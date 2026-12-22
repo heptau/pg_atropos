@@ -1086,3 +1086,153 @@ func TestParseFlagsShortDb(t *testing.T) {
 		t.Errorf("-d not parsed, DBName = %q", cfg.DBName)
 	}
 }
+
+func block(prefix, name, typ, schema, body string) string {
+	return "--\n-- " + prefix + "Name: " + name + "; Type: " + typ + "; Schema: " + schema + "; Owner: o\n--\n\n" + body + "\n\n"
+}
+
+// extract parses sql and returns the written files, keyed by relative path.
+func extract(t *testing.T, sql string) map[string]string {
+	t.Helper()
+	root := t.TempDir()
+	out := filepath.Join(root, "a", "b", "out")
+	parseAndWrite(strings.NewReader(sql), &Config{OutputDir: out, Mode: "origin", Quiet: true}, "")
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(out, path)
+		files[filepath.ToSlash(rel)] = string(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestCraftedObjectNameStaysInOutput(t *testing.T) {
+	for _, typ := range []string{"../../../ESCAPED", "TABLE DATA"} {
+		files := extract(t, block("", "x; Type: "+typ+"; Schema: y; Owner: ", "TABLE", "public", "CREATE TABLE evil();"))
+		if len(files) != 1 {
+			t.Fatalf("%s: expected 1 file, got %v", typ, files)
+		}
+		for path := range files {
+			if !strings.HasPrefix(path, "public/TABLE/") {
+				t.Errorf("%s: written to %s", typ, path)
+			}
+		}
+	}
+}
+
+func TestForgedHeaders(t *testing.T) {
+	forged := block("", "pwn", "TABLE", "public", "forged")
+	traversal := block("", "pwn", "../../../ESCAPED", "public", "forged")
+	files := extract(t,
+		block("", "f()", "FUNCTION", "public", "CREATE FUNCTION public.f() RETURNS void\n    LANGUAGE sql\n    AS $_$\n"+forged+"$_$;")+
+			block("", "v", "VIEW", "public", "CREATE VIEW v AS SELECT '\n"+traversal+"';")+
+			block("Data for ", "t", "TABLE DATA", "public", "COPY public.t (c) FROM stdin;\n"+forged+"\\.")+
+			block("", "after", "TABLE", "public", "CREATE TABLE after();"))
+	if len(files) != 3 {
+		t.Errorf("expected 3 files, got %v", files)
+	}
+	if !strings.Contains(files["public/FUNCTION/f-000000.sql"], "forged") {
+		t.Errorf("function body was cut: %v", files)
+	}
+	if files["public/TABLE/after.sql"] != "CREATE TABLE after();\n" {
+		t.Errorf("object after data is wrong: %v", files)
+	}
+}
+
+func TestDataIsNotWritten(t *testing.T) {
+	files := extract(t,
+		block("Data for ", "BLOBS", "BLOBS", "-", "SELECT pg_catalog.lowrite(0, 'secret');")+
+			block("", "t", "STATISTICS DATA", "public", "secret")+
+			block("", "s", "SEQUENCE SET", "public", "SELECT setval('s', 1);"))
+	if len(files) != 1 || files["public/SEQUENCE SET/s.sql"] == "" {
+		t.Errorf("unexpected files: %v", files)
+	}
+}
+
+func TestCaseCollision(t *testing.T) {
+	files := extract(t,
+		block("", "Users", "TABLE", "public", "one")+
+			block("", "users", "TABLE", "public", "two")+
+			block("", "TABLE users", "COMMENT", "public", "three")+
+			block("", "Users", "TABLE", "public", "four"))
+	if len(files) != 3 {
+		t.Fatalf("expected 3 files, got %v", files)
+	}
+	// The suffix must be the same for every output directory.
+	if got := files["public/TABLE/users~"+funcArgsHash("public/TABLE/users.sql")+".sql"]; got != "two\n" {
+		t.Errorf("second file is wrong: %v", files)
+	}
+	if got := files["public/TABLE/Users.sql"]; got != "one\n\nfour\n" {
+		t.Errorf("first file = %q", got)
+	}
+}
+
+func TestCleanOutputDirRefusals(t *testing.T) {
+	root := t.TempDir()
+	cwd := filepath.Join(root, "project", "cwd")
+	repo := filepath.Join(root, "repo")
+	dumps := filepath.Join(root, "dumps")
+	home := filepath.Join(root, "users", "me")
+	old := filepath.Join(root, "old")
+	for _, dir := range []string{cwd, filepath.Join(repo, "sub", ".git"), dumps, home, old} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dump := filepath.Join(dumps, "my.dump")
+	if err := os.WriteFile(dump, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	savedWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(cwd); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(savedWd) }()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	for _, dir := range []string{".", "..", repo, dumps, filepath.Dir(home)} {
+		if err := cleanOutputDir(dir, dump); err == nil {
+			t.Errorf("cleanOutputDir(%q) was not refused", dir)
+		}
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("%q was removed: %v", dir, err)
+		}
+	}
+	for _, dir := range []string{old, filepath.Join(root, "missing")} {
+		if err := cleanOutputDir(dir, dump); err != nil {
+			t.Errorf("cleanOutputDir(%q) = %v", dir, err)
+		}
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Errorf("old output was not removed: %v", err)
+	}
+}
+
+func TestConnHasPassword(t *testing.T) {
+	for conn, want := range map[string]bool{
+		"postgresql://u:p@host:5432/db":   true,
+		"postgresql://host/db?password=p": true,
+		"host=h password = p dbname=d":    true,
+		"postgresql://u@host:5432/db":     false,
+		"host=h passfile=/x dbname=d":     false,
+		"mydb":                            false,
+	} {
+		if got := connHasPassword(conn); got != want {
+			t.Errorf("connHasPassword(%q) = %v, want %v", conn, got, want)
+		}
+	}
+}

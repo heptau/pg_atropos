@@ -35,7 +35,7 @@ all: test build-all
 
 build-all:
 	@mkdir -p $(BIN_DIR)
-	@for platform in $(PLATFORMS); do \
+	@set -e; for platform in $(PLATFORMS); do \
 		GOOS=$${platform%/*}; \
 		GOARCH=$${platform#*/}; \
 		output="$(BIN_DIR)/$(PKG)-$(VERSION)-$$GOOS-$$GOARCH"; \
@@ -69,14 +69,17 @@ check-gh:
 	@command -v gh >/dev/null 2>&1 || { echo "Error: GitHub CLI (gh) is required. Install: brew install gh"; exit 1; }
 
 release: test check-gh
-	@current="$(VERSION)"; \
+	@set -e; \
+	current="$(VERSION)"; \
 	echo "Current version: $$current"; \
 	read -p "New version (leave empty to keep $$current): " v; \
 	new=$${v:-$$current}; \
+	echo "$$new" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$$' || { echo "Error: invalid version: $$new"; exit 1; }; \
 	if [ "$$new" != "$$current" ]; then \
 		echo "$$new" > VERSION; \
 		sed -i '' 's/var version = ".*"/var version = "'"$$new"'"/' main.go; \
-		git add VERSION main.go; \
+		sed -i '' 's/"softwareVersion": ".*"/"softwareVersion": "'"$$new"'"/' docs/index.html; \
+		git add VERSION main.go docs/index.html; \
 		git commit -m "Release v$$new"; \
 		git tag "v$$new"; \
 		git push origin main --tags; \
@@ -87,12 +90,13 @@ release: test check-gh
 	for platform in $(PLATFORMS); do \
 		goos=$${platform%/*}; \
 		goarch=$${platform#*/}; \
-		binary="$(BIN_DIR)/$(PKG)-$$new-$$goos-$$goarch"; \
-		[ "$$goos" = "windows" ] && binary="$$binary.exe"; \
+		ext=""; \
+		if [ "$$goos" = "windows" ]; then ext=".exe"; fi; \
+		binary="$(BIN_DIR)/$(PKG)-$$new-$$goos-$$goarch$$ext"; \
 		archive="dist/$(PKG)-$$new-$$goos-$$goarch.tar.gz"; \
 		tmpdir=$$(mktemp -d); \
-		cp "$$binary" "$$tmpdir/$(PKG)"; \
-		COPYFILE_DISABLE=1 tar czf "$$archive" -C "$$tmpdir" "$(PKG)"; \
+		cp "$$binary" "$$tmpdir/$(PKG)$$ext"; \
+		COPYFILE_DISABLE=1 tar czf "$$archive" -C "$$tmpdir" "$(PKG)$$ext"; \
 		rm -rf "$$tmpdir"; \
 		shasum -a 256 "$$archive" | awk '{print $$1}' > "$$archive.sha256"; \
 		echo "  Created $$archive"; \
@@ -142,7 +146,11 @@ release: test check-gh
 		echo "end"; \
 	} > "$$formula"; \
 	echo "Formula written to $$formula"; \
-	cd "$(TAP_DIR)" && git pull --rebase origin main && git add "Formula/$(FORMULA_NAME).rb" && git commit -m "Brew formula update for $(FORMULA_NAME) version v$$new" && git push origin main; \
+	cd "$(TAP_DIR)"; \
+	git add "Formula/$(FORMULA_NAME).rb"; \
+	git diff --cached --quiet || git commit -m "Brew formula update for $(FORMULA_NAME) version v$$new"; \
+	git pull --rebase origin main; \
+	git push origin main; \
 	echo "=========================================================="; \
 	echo "Release v$$new complete!"; \
 	echo "=========================================================="

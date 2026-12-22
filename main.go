@@ -16,7 +16,7 @@ import (
 	"strings"
 )
 
-var version = "1.1.0"
+var version = "1.1.1"
 var osExit = os.Exit
 
 // tmpCleanup removes temporary files; it is run by exit() because osExit
@@ -101,6 +101,9 @@ func main() {
 		if cfg.Conn != "" {
 			target = cfg.Conn
 		}
+		if connHasPassword(target) {
+			fmt.Fprintln(os.Stderr, "Warning: a password in the connection string is visible in the process list; use PGPASSWORD or ~/.pgpass instead")
+		}
 		log(cfg, "Creating dump of database: %s", orUnknown(cfg.DBName))
 		cmd := exec.Command("pg_dump", "-Fc", "-f", dumpFile, "-d", target)
 		out, err := cmd.CombinedOutput()
@@ -125,20 +128,6 @@ func main() {
 		return
 	}
 
-	if cfg.Clean && !cfg.DryRun {
-		if err := cleanOutputDir(cfg.OutputDir); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: failed to clean %s: %v\n", cfg.OutputDir, err)
-			exit(1)
-		}
-		log(cfg, "Cleaned output directory: %s", cfg.OutputDir)
-	}
-	if !cfg.DryRun {
-		if err := os.MkdirAll(cfg.OutputDir, 0755); err != nil {
-			fmt.Fprintf(os.Stderr, "Error creating output directory: %v\n", err)
-			exit(1)
-		}
-	}
-
 	// Source of SQL: pg_restore pipe or test SQL file
 	var total int
 	if cfg.TestSQL != "" {
@@ -147,6 +136,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Error opening test SQL file: %v\n", err)
 			exit(1)
 		}
+		prepareOutput(cfg, cfg.TestSQL)
 		total = parseAndWrite(f, cfg, dbname)
 		_ = f.Close()
 	} else {
@@ -169,7 +159,18 @@ func main() {
 			fmt.Fprintf(os.Stderr, "pg_restore failed: %v\n", err)
 			exit(1)
 		}
-		total = parseAndWrite(stdout, cfg, dbname)
+		// Wait for the first output before touching the output directory, so
+		// that --clean does not destroy old results when the dump is unreadable.
+		reader := bufio.NewReaderSize(stdout, readerSize)
+		if _, err := reader.Peek(1); err != nil {
+			if werr := cmd.Wait(); werr != nil {
+				err = werr
+			}
+			fmt.Fprintf(os.Stderr, "pg_restore failed: %v\n", err)
+			exit(1)
+		}
+		prepareOutput(cfg, dumpFile)
+		total = parseAndWrite(reader, cfg, dbname)
 		if err := cmd.Wait(); err != nil {
 			fmt.Fprintf(os.Stderr, "pg_restore failed: %v\n", err)
 			exit(1)
@@ -184,23 +185,93 @@ func main() {
 	}
 }
 
-// cleanOutputDir removes the output directory, refusing obviously
-// dangerous targets (filesystem root, home directory, working directory).
-func cleanOutputDir(dir string) error {
+// prepareOutput cleans (with --clean) and creates the output directory.
+func prepareOutput(cfg *Config, inputFile string) {
+	if cfg.DryRun {
+		return
+	}
+	if cfg.Clean {
+		if err := cleanOutputDir(cfg.OutputDir, inputFile); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: failed to clean %s: %v\n", cfg.OutputDir, err)
+			exit(1)
+		}
+		log(cfg, "Cleaned output directory: %s", cfg.OutputDir)
+	}
+	if err := os.MkdirAll(cfg.OutputDir, 0755); err != nil {
+		fmt.Fprintf(os.Stderr, "Error creating output directory: %v\n", err)
+		exit(1)
+	}
+}
+
+// cleanOutputDir removes the output directory. It refuses directories that
+// contain the home directory, the working directory, the input file or a git
+// repository.
+func cleanOutputDir(dir, inputFile string) error {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
+	if _, err = os.Stat(abs); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if abs == filepath.VolumeName(abs)+string(filepath.Separator) {
 		return fmt.Errorf("refusing to remove filesystem root")
 	}
-	if home, err := os.UserHomeDir(); err == nil && abs == filepath.Clean(home) {
-		return fmt.Errorf("refusing to remove home directory")
+	if home, homeErr := os.UserHomeDir(); homeErr == nil && dirContains(abs, home) {
+		return fmt.Errorf("refusing to remove a directory containing the home directory")
 	}
-	if wd, err := os.Getwd(); err == nil && abs == wd {
-		return fmt.Errorf("refusing to remove current working directory")
+	if wd, wdErr := os.Getwd(); wdErr == nil && dirContains(abs, wd) {
+		return fmt.Errorf("refusing to remove a directory containing the current working directory")
+	}
+	if inputFile != "" && inputFile != "-" && dirContains(abs, inputFile) {
+		return fmt.Errorf("refusing to remove a directory containing the input file %s", inputFile)
+	}
+	err = filepath.WalkDir(abs, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Name() == ".git" {
+			return fmt.Errorf("refusing to remove git repository %s", filepath.Dir(path))
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	return os.RemoveAll(abs)
+}
+
+// dirContains reports whether path is dir itself or lies below it. It compares
+// file identity, so symlinks and case-insensitive filesystems are handled.
+func dirContains(dir, path string) bool {
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	for {
+		if info, err := os.Stat(path); err == nil && os.SameFile(dirInfo, info) {
+			return true
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return false
+		}
+		path = parent
+	}
+}
+
+var reConnPassword = regexp.MustCompile(`(?i)(?:^|[\s?&])password\s*=|^postgres(?:ql)?://[^/?@]*:[^/?@]+@`)
+
+// connHasPassword reports whether a connection string or URI embeds a password.
+func connHasPassword(conn string) bool {
+	return reConnPassword.MatchString(conn)
 }
 
 func orUnknown(s string) string {
@@ -335,7 +406,9 @@ func checkDbFilter(dbname, blacklist, whitelist string) bool {
 
 // ---------- Header parsing ----------
 
-var reHeader = regexp.MustCompile(`^-- (?:Data for )?Name: (.*?); Type: (.*?); Schema: (.*?); Owner: `)
+// Object names may themselves contain "; Type: ...", so the name is matched
+// greedily and the type is limited to the characters pg_dump uses.
+var reHeader = regexp.MustCompile(`^-- (?:Data for )?Name: (.*); Type: ([A-Z][A-Z ]*); Schema: (.*?); Owner: `)
 
 func parseHeader(line string) (name, objType, schema string) {
 	m := reHeader.FindStringSubmatch(line)
@@ -346,6 +419,16 @@ func parseHeader(line string) (name, objType, schema string) {
 	objType = strings.Trim(m[2], " ")
 	schema = strings.Trim(strings.Trim(m[3], `"`), " ")
 	return
+}
+
+// isDataType reports whether an object type carries table contents, large
+// objects or column statistics (which include sampled values).
+func isDataType(objType string) bool {
+	switch objType {
+	case "TABLE DATA", "BLOBS", "BLOB DATA", "STATISTICS DATA":
+		return true
+	}
+	return false
 }
 
 // ---------- Object writer ----------
@@ -384,6 +467,30 @@ func safeName(s string) string {
 	return out
 }
 
+// pathOwners maps a lowercased path to the path that claimed it first.
+var pathOwners = make(map[string]string)
+
+// uniquePath keeps objects whose paths differ only in letter case apart, as
+// they would overwrite each other on macOS and Windows. The first one keeps
+// its path, later ones get a hash suffix that does not depend on outputDir.
+func uniquePath(outputDir, path string) string {
+	key := strings.ToLower(path)
+	owner, taken := pathOwners[key]
+	if !taken {
+		pathOwners[key] = path
+		return path
+	}
+	if owner == path {
+		return path
+	}
+	ext := ".sql"
+	if strings.HasSuffix(path, ".acl.sql") {
+		ext = ".acl.sql"
+	}
+	rel := strings.TrimPrefix(filepath.ToSlash(path), filepath.ToSlash(filepath.Clean(outputDir))+"/")
+	return strings.TrimSuffix(path, ext) + "~" + funcArgsHash(rel) + ext
+}
+
 var dirsCreated = make(map[string]bool)
 
 func mkdirCached(dir string) {
@@ -408,8 +515,8 @@ func writeObject(cfg *Config, dbname, curName, curType, curSchema, content strin
 		}
 	}
 
-	// TABLE DATA is skipped
-	if curType == "TABLE DATA" {
+	// Data is never written, only definitions
+	if isDataType(curType) {
 		return
 	}
 
@@ -433,7 +540,7 @@ func writeObject(cfg *Config, dbname, curName, curType, curSchema, content strin
 	// SCHEMA special case
 	if curType == "SCHEMA" {
 		dir := filepath.Join(cfg.OutputDir, dbpart+safeName(curName))
-		fpath := filepath.Join(dir, safeName(curName)+".sql")
+		fpath := uniquePath(cfg.OutputDir, filepath.Join(dir, safeName(curName)+".sql"))
 		if !cfg.DryRun {
 			mkdirCached(dir)
 			appendToFile(fpath, content)
@@ -497,6 +604,7 @@ func writeObject(cfg *Config, dbname, curName, curType, curSchema, content strin
 	if cfg.AclFiles && curType == "ACL" {
 		fullPath = strings.TrimSuffix(fullPath, ".sql") + ".acl.sql"
 	}
+	fullPath = uniquePath(cfg.OutputDir, fullPath)
 
 	if !cfg.DryRun {
 		mkdirCached(filepath.Dir(fullPath))
@@ -585,9 +693,15 @@ func cleanContent(s string) string {
 	return strings.TrimRight(s, "\n\t ")
 }
 
+const readerSize = 1024 * 1024
+
+// reBodyStart matches the line on which pg_dump opens a dollar-quoted
+// function body. The chosen tag never occurs inside the body.
+var reBodyStart = regexp.MustCompile(`^\s*AS (\$\w*\$)(.*)`)
+
 func parseAndWrite(rc io.Reader, cfg *Config, dbname string) int {
 	// bufio.Reader (not Scanner): COPY data lines can be arbitrarily long.
-	reader := bufio.NewReaderSize(rc, 1024*1024)
+	reader := bufio.NewReaderSize(rc, readerSize)
 
 	var curName, curType, curSchema string
 	var content strings.Builder
@@ -596,6 +710,10 @@ func parseAndWrite(rc io.Reader, cfg *Config, dbname string) int {
 	skipObj := false
 	afterHeader := false
 	prevLine := ""
+	// While set, lines belong to a function body or COPY data and cannot be
+	// headers, whatever they look like.
+	bodyTag := ""
+	inCopy := false
 
 	flush := func() {
 		if curType != "" && !skipObj {
@@ -616,6 +734,18 @@ func parseAndWrite(rc io.Reader, cfg *Config, dbname string) int {
 		prev := prevLine
 		prevLine = line
 
+		if inCopy {
+			inCopy = line != `\.`
+			continue
+		}
+		if bodyTag != "" {
+			content.WriteString("\n" + line)
+			if strings.Contains(line, bodyTag) {
+				bodyTag = ""
+			}
+			continue
+		}
+
 		// Check for header (always framed by a preceding "--" line)
 		if prev == "--" {
 			if name, typ, schema := parseHeader(line); name != "" {
@@ -626,7 +756,7 @@ func parseAndWrite(rc io.Reader, cfg *Config, dbname string) int {
 				content.Reset()
 				inHeader = false
 				afterHeader = true
-				skipObj = (curType == "TABLE DATA")
+				skipObj = isDataType(curType) || strings.HasPrefix(line, "-- Data for ")
 				continue
 			}
 		}
@@ -651,17 +781,24 @@ func parseAndWrite(rc io.Reader, cfg *Config, dbname string) int {
 			continue
 		}
 
-		// Accumulate content
-		if !skipObj {
-			// Skip leading blank lines
-			if content.Len() == 0 && strings.TrimSpace(line) == "" {
-				continue
-			}
-			if content.Len() > 0 {
-				content.WriteString("\n")
-			}
-			content.WriteString(line)
+		if skipObj {
+			inCopy = strings.HasPrefix(line, "COPY ") && strings.HasSuffix(line, " FROM stdin;")
+			continue
 		}
+		if curType == "FUNCTION" || curType == "PROCEDURE" {
+			if m := reBodyStart.FindStringSubmatch(line); m != nil && !strings.Contains(m[2], m[1]) {
+				bodyTag = m[1]
+			}
+		}
+
+		// Accumulate content, skipping leading blank lines
+		if content.Len() == 0 && strings.TrimSpace(line) == "" {
+			continue
+		}
+		if content.Len() > 0 {
+			content.WriteString("\n")
+		}
+		content.WriteString(line)
 	}
 
 	// Flush last object

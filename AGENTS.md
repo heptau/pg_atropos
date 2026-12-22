@@ -41,11 +41,11 @@ make release    # Version prompt → build all → gh release → homebrew formu
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--db`, `-d` | `""` | Database name to dump |
-| `--conn` | `""` | PostgreSQL connection string or URI to dump (passed to `pg_dump -d`) |
+| `--conn` | `""` | PostgreSQL connection string or URI to dump (passed to `pg_dump -d`); supply passwords via `PGPASSWORD` or `~/.pgpass` |
 | `--file`, `-f` | `""` | Custom-format dump file (`"-"` for stdin) |
 | `--output`, `-o` | `./output` | Output directory |
 | `--mode`, `-m` | `origin` | Output mode: origin\|custom |
-| `--clean` | `false` | Clean output directory before processing |
+| `--clean` | `false` | Clean output directory before processing (refused if it contains a git repository, the input file, or the home or working directory) |
 | `--no-db-path` | `false` | Don't include database name in output path |
 | `--blacklist-db` | `^(template\|postgres)` | Skip databases matching pattern |
 | `--whitelist-db` | `""` | Only include databases matching pattern |
@@ -60,7 +60,7 @@ make release    # Version prompt → build all → gh release → homebrew formu
 ## Testing
 
 ```bash
-make test       # 37 unit tests (no PostgreSQL required)
+make test       # 43 unit tests (no PostgreSQL required)
 make coverage   # 75% coverage (main() integration paths need pg_restore)
 ```
 

@@ -30,21 +30,48 @@
 	<script type="application/ld+json">
 		{
 			"@context": "https://schema.org",
-			"@type": "SoftwareApplication",
-			"name": "pg_atropos",
-			"operatingSystem": "Linux, macOS",
-			"applicationCategory": "DeveloperApplication",
-			"description": "Split PostgreSQL custom-format dumps into individual files organized for Git versioning.",
-			"softwareVersion": "1.0.0",
-			"offers": {
-				"@type": "Offer",
-				"price": "0",
-				"priceCurrency": "USD"
-			},
-			"author": {
-				"@type": "Person",
-				"name": "Zbyněk Vanžura"
-			}
+			"@graph": [
+				{
+					"@type": "WebSite",
+					"@id": "https://pg_atropos.80.cz/#website",
+					"url": "https://pg_atropos.80.cz/",
+					"name": "pg_atropos",
+					"description": "Cut PostgreSQL dumps into individual files for Git versioning.",
+					"inLanguage": ["cs", "en", "es", "fr", "de", "it", "pt", "el", "uk", "pl"],
+					"publisher": { "@id": "https://pg_atropos.80.cz/#author" }
+				},
+				{
+					"@type": "SoftwareApplication",
+					"@id": "https://pg_atropos.80.cz/#software",
+					"name": "pg_atropos",
+					"url": "https://pg_atropos.80.cz/",
+					"description": "Command-line tool written in Go that splits PostgreSQL custom-format (pg_dump -Fc) dumps into individual files, one per database object, organized for Git versioning.",
+					"applicationCategory": "DeveloperApplication",
+					"applicationSubCategory": "Database tools",
+					"operatingSystem": "Linux, macOS, Windows",
+					"softwareVersion": "1.1.1",
+					"programmingLanguage": "Go",
+					"softwareRequirements": "PostgreSQL client tools (pg_restore)",
+					"license": "https://opensource.org/licenses/MIT",
+					"isAccessibleForFree": true,
+					"downloadUrl": "https://github.com/heptau/pg_atropos/releases",
+					"installUrl": "https://pg_atropos.80.cz/#installation",
+					"codeRepository": "https://github.com/heptau/pg_atropos",
+					"image": "https://pg_atropos.80.cz/favicon.svg",
+					"isPartOf": { "@id": "https://pg_atropos.80.cz/#website" },
+					"offers": {
+						"@type": "Offer",
+						"price": "0",
+						"priceCurrency": "USD"
+					},
+					"author": { "@id": "https://pg_atropos.80.cz/#author" }
+				},
+				{
+					"@type": "Person",
+					"@id": "https://pg_atropos.80.cz/#author",
+					"name": "Zbyněk Vanžura"
+				}
+			]
 		}
 	</script>
 
@@ -276,7 +303,7 @@
 								<p><span class="prompt">$</span> git clone https://github.com/heptau/pg_atropos.git</p>
 								<p><span class="prompt">$</span> <span class="punct">cd</span> pg_atropos <span class="punct">&&</span> make build</p>
 							</div>
-							<button class="copy-mini" aria-label="Copy command" data-copy="git clone https://github.com/heptau/pg_atropos.git\ncd pg_atropos && make build">
+							<button class="copy-mini" aria-label="Copy command" data-copy="git clone https://github.com/heptau/pg_atropos.git&#10;cd pg_atropos &amp;&amp; make build">
 								<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
 							</button>
 						</div>
